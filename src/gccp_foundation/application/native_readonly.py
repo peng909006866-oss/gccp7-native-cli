@@ -34,7 +34,7 @@ def document_format(path):
                         or any(i.flag_bits&1 or i.compress_type not in (0,8) for i in entries)
                         or 'GSPFiles/Config.ini' not in names
                         or not ('GSPFiles/Bid.GSP' in names or 'GSPFiles/GBQ.GSP' in names)
-                        or not ('GSPFiles/BidEditorGBQ.GSP' in names or 'GSPFiles/GBQ.GSP' in names)
+                        or not ('GSPFiles/BidEditorGBQ.GSP' in names or 'GSPFiles/GBQ.GSP' in names or any(re.fullmatch(r'GSPFiles/GBQ_\d+\.GSP',n) for n in names))
                         or not (any(re.fullmatch(r'GSPFiles/GBQ_\d+\.GSP',n) for n in names) or 'GSPFiles/GBQ.GSP' in names)
                         or not (set(re.findall(rb'(?m)^ClassificationID=([^\r\n]*)',archive.read('GSPFiles/Config.ini'))) & {b'BJ2021', b'LN2017', b'LN2024'})):
                     raise Rejected('READ_FORMAT_INVALID','Expected an unencrypted BJ2021 or Liaoning budget archive')
@@ -64,7 +64,7 @@ def document_format(path):
                     or ini.get('PrivateData','Encrypt',fallback=None)!='0'):
                 raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED','Budget metadata does not match BJ2021 GBQ7')
         elif region == 'LiaoNing':
-            if (not version.startswith('7.5000.17.') or fields.get('gbqfiletype') not in ('2100','2400','4250')
+            if (not version.startswith('7.5000.17.') or fields.get('gbqfiletype') not in ('2100','2300','2400','4250')
                     or ini.get('PrivateData','Encrypt',fallback=None)!='0'):
                 raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED','Budget metadata does not match Liaoning GBQ7')
         else:
@@ -116,10 +116,10 @@ def check_binding(workcopy, expected_sha256):
 
 def checked_budget(capture, unit):
     """Match the selected leaf, not a unit mentioned anywhere in the project tree."""
-    from .native_worker_support import GBQ_HEADERS, LN_GBQ_HEADERS
+    from .native_worker_support import GBQ_HEADERS, LN_GBQ_HEADERS, LN2024_GBQ_HEADERS
     trees = capture.get('navigation_inventory',{}).get('trees',[])
-    headers = LN_GBQ_HEADERS if any(t['headers']==LN_GBQ_HEADERS for t in capture['tables']) else GBQ_HEADERS
-    if headers == LN_GBQ_HEADERS and unit == '整个项目':
+    headers = LN2024_GBQ_HEADERS if any(t['headers']==LN2024_GBQ_HEADERS for t in capture['tables']) else (LN_GBQ_HEADERS if any(t['headers']==LN_GBQ_HEADERS for t in capture['tables']) else GBQ_HEADERS)
+    if headers in (LN_GBQ_HEADERS, LN2024_GBQ_HEADERS) and unit == '整个项目':
         selected = [r for t in trees if t.get('complete') for r in t['rows'] if r.get('path')==['整个项目']]
         if len(selected)!=1 or not selected[0].get('current'):
             raise Rejected('BUDGET_UNIT_MISMATCH','Select 整个项目 as the single held unit before binding')

@@ -14,7 +14,7 @@ from .native_cli import Rejected, digest, encoded, initialize_commands, runtime_
 from .native_delete import load_bridge, save_result
 from .native_runtime import _replace, displayed_quantity, normalize_quantity, render_transport
 from .native_worker_support import (
-    LN_GBQ_HEADERS, Ledger, RuntimeProfile, SessionManager, WindowsDesktop, execution_lock, project_window_prefix, rows, table,
+    LN2024_GBQ_HEADERS, LN_GBQ_HEADERS, Ledger, RuntimeProfile, SessionManager, WindowsDesktop, execution_lock, project_window_prefix, rows, table,
 )
 from .ports import SessionContext
 from .price_state import PriceStateChanged, display_decimal, require_unchanged
@@ -182,8 +182,9 @@ def build_material_bridge(directory, command, meta, profile, *, operation='mater
 
 
 def check_budget_quantity(material,request):
-    if len(material)==17:
+    if len(material) in (17,18):
         from .native_runtime import displayed_quantity
+        note_col = 16 if len(material)==17 else 17
         if (not re.fullmatch(r'\d+(?:\.\d{1,4})?',material[7])
                 or not re.fullmatch(r'\d+(?:\.\d{1,4})?',material[8])
                 or Decimal(material[7])<=0 or Decimal(request['value'])<=0
@@ -196,7 +197,7 @@ def check_budget_quantity(material,request):
             shown=None
         if shown is None or shown!=Decimal(material[8]):
             raise Rejected('BUDGET_QUANTITY_SCOPE','Displayed quantity does not match unit-scaled expression')
-        if ([material[i] for i in (0,2,5,7,16)] !=
+        if ([material[i] for i in (0,2,5,7,note_col)] !=
                 [request[k] for k in ('quota_code','quota_name','quota_unit','expected','quota_note')]):
             raise Rejected('QUOTA_TARGET_MISMATCH', 'The budget quota differs from the reviewed snapshot')
         return
@@ -325,7 +326,8 @@ def edit_material(state, runtime_root, request, *, check_only=False):
                     raise Rejected('RESOURCE_TARGET_MISMATCH', 'Check the selected quota and current resource row')
             material = original.get(path, {}).get('values', [])
             quota = original.get(parent, {}).get('values', [])
-            ln_budget = is_budget and budget['headers'] == LN_GBQ_HEADERS
+            ln_budget = is_budget and budget['headers'] in (LN_GBQ_HEADERS, LN2024_GBQ_HEADERS)
+            ln24 = is_budget and budget['headers'] == LN2024_GBQ_HEADERS
             column = {'name': 2, 'quantity': 5 if is_budget else 4, 'quantity-expression': 4, 'content': 5, 'resource-content': 6,
                       'quota-name': 2, 'quota-note': 12, 'section-name': 2, 'resource-specification': 3, 'resource-name': 2,
                       'project-name': 0, 'unit-name': 0, 'concrete-grade': 2, 'quota-price': 7}[request['field']]
@@ -477,7 +479,9 @@ def edit_material(state, runtime_root, request, *, check_only=False):
                     edited_path = path
                 elif quota_edit:
                     actual = current[path]['values']
-                    if ln_budget:
+                    if ln24:
+                        identity_matches = all(actual[i] == material[i] for i in range(len(material)) if i not in (7,8,11,13))
+                    elif ln_budget:
                         identity_matches = actual[:7] == material[:7] and actual[13:] == material[13:]
                     elif is_budget:
                         identity_matches = actual[:5] == material[:5] and actual[9:] == material[9:]
@@ -503,7 +507,7 @@ def edit_material(state, runtime_root, request, *, check_only=False):
                 if (action.get('business_dispatches') != 1 or action.get('setter_accepted') is not True
                         or (actual[column] if text_edit or tree_edit or resource_text else actual[column].replace(',', '')) != request['value']
                         or read_quantity != expected_quantity
-                        or not identity_matches or (not (tree_edit or resource_edit or quota_price) and actual[9 if ln_budget else 7] != material[9 if ln_budget else 7])
+                        or not identity_matches or (not (tree_edit or resource_edit or quota_price) and actual[10 if ln24 else (9 if ln_budget else 7)] != material[10 if ln24 else (9 if ln_budget else 7)])
                         or current.keys() != original.keys()):
                     raise ValueError('Material edit readback differs from the requested result')
                 for key, previous in original.items():
@@ -512,9 +516,10 @@ def edit_material(state, runtime_root, request, *, check_only=False):
                     previous_values = previous['values']
                     actual_values = current[key]['values']
                     if ln_budget and quota_edit:
+                        derived = (7, 8, 11, 13) if ln24 else (7, 8, 10, 12)
                         if len(previous_values) != len(actual_values) or any(
                                 previous_values[i] != actual_values[i]
-                                for i in range(len(previous_values)) if i not in (7, 8, 10, 12)):
+                                for i in range(len(previous_values)) if i not in derived):
                             raise ValueError('Material edit changed an unrelated budget field')
                         continue
                     if edited_path.startswith(key + '/') or (resource_edit and key == edited_path):
