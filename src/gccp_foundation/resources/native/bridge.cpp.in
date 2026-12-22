@@ -168,7 +168,7 @@ static void capture(){
         auto v=w->qt_metacast("GlodonAbstractItemView");if(!v)continue;
         QPointer<QAbstractItemModel> m=getter(v);if(!m || seen.contains(m))continue;
         if(m->thread()!=qApp->thread() || seen.size()>=8){error="thread_or_table_bound_rejected";break;}
-        seen.insert(m);const int nc=m->columnCount();if(nc<1 || nc>32){error="column_bound_rejected";break;}
+        seen.insert(m);const int nc=m->columnCount();if(nc<1 || nc>64){error="column_bound_rejected";break;}
         QJsonArray headers,rows;for(int c=0;c<nc;++c)headers.append(m->headerData(c,Qt::Horizontal).toString());
         // GCCP's standard conversion table repeats its root rows for every parent.
         const bool flatConversion = QString::fromLatin1(m->metaObject()->className()) == "GBQStdConvModel"

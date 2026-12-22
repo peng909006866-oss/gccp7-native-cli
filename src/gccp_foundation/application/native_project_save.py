@@ -129,6 +129,14 @@ def save_project(state, runtime_root, project_id, command_id, timeout, *, check_
                 if snapshot(after) != rows or file_sha256(path) != saved_hash:
                     raise ValueError('The saved file or open budget changed during verification')
                 manager.reconcile_open_native_save(ctx, saved_hash)
+                if is_budget:
+                    from .native_bootstrap import budget_rows_sha256
+                    saved_meta = json.loads(store.db.execute(
+                        'SELECT metadata FROM projects WHERE project_id=?', (project_id,)).fetchone()['metadata'])
+                    saved_meta['budget_source_sha256'] = saved_hash
+                    saved_meta['budget_rows_sha256'] = budget_rows_sha256(after)
+                    saved_meta.pop('budget_edited_sha256', None)
+                    manager._metadata(project_id, saved_meta)
                 kind = 'native_price_readback' if price_summary else 'native_project_save_readback'
                 evidence = store.put_evidence(project_id, ctx.session_id, kind,
                     dict(capture=after, dispatch=dispatch, sha256=saved_hash, preflight_evidence_id=proof))

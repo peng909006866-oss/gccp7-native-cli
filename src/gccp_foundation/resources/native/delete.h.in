@@ -67,10 +67,14 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
         if (!w->isVisible() || !w->inherits("GTPGSPTableView")) continue;
         auto view = w->qt_metacast("GlodonAbstractItemView");
         auto m = view ? modelGetter(view) : nullptr;
-        if (!m || m->thread() != qApp->thread() || m->columnCount() != 13 ||
-            m->headerData(4, Qt::Horizontal).toString() != "工程量表达式") continue;
+        if (!m || m->thread() != qApp->thread()) continue;
+        const int columns = m->columnCount();
+        const bool estimate = columns == 13 && m->headerData(4, Qt::Horizontal).toString() == "工程量表达式";
+        const bool liaoning = (columns == 17 || columns == 18)
+                && m->headerData(7, Qt::Horizontal).toString() == "工程量表达式";
+        if (!estimate && !liaoning) continue;
         for (auto ancestor = w->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
-            if (!ancestor->inherits("GBEBQGridFrame")) continue;
+            if (!ancestor->inherits("GBEBQGridFrame") && !ancestor->inherits("GBQBQGridFrame")) continue;
             budget = w; model = m; frame = ancestor; ++budgets;
             break;
         }
@@ -79,6 +83,13 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
         error = "budget_model_not_unique";
         return false;
     }
+    const int width = model->columnCount();
+    const bool ln = width == 17 || width == 18;
+    const int exprCol = ln ? 7 : 4;
+    const int unitCol = ln ? 5 : 3;
+    const int qtyCol = ln ? 8 : 6;
+    const int totalCol = ln ? (width == 18 ? 13 : 12) : 8;
+    const int noteCol = ln ? (width == 18 ? 17 : 16) : 12;
     const auto project = model->index(0, 0);
     QModelIndex parent, target;
     int parents = 0, targets = 0;
@@ -87,7 +98,7 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
         for (int r = 0; r < model->rowCount(project); ++r) {
             auto row = model->index(r, 0, project);
             auto values = quotaValues(model, row);
-            if (values[1] == "部" && values[12] == kParent) { parent = row; ++parents; }
+            if (values[1] == "部" && values[noteCol] == kParent) { parent = row; ++parents; }
         }
     } else {
         parent = project;
@@ -105,7 +116,9 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
                 if (parents > 1) { error = "section_not_unique"; return false; }
                 if (match.isValid()) {
                     const auto values = quotaValues(model, match);
-                    if (model->rowCount(match) != 0 || values[6] != "0" || values[8] != "0") {
+                    const bool qtyUsed = !values[qtyCol].toString().isEmpty() && values[qtyCol].toString() != "0";
+                    const bool totalUsed = !values[totalCol].toString().isEmpty() && values[totalCol].toString() != "0";
+                    if (model->rowCount(match) != 0 || qtyUsed || totalUsed) {
                         error = "section_not_empty";
                         return false;
                     }
@@ -128,7 +141,7 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
         for (int r = 0; r < model->rowCount(parent); ++r) {
             const auto row = model->index(r, 0, parent);
             const auto values = quotaValues(model, row);
-            if ((values[1] == "定" || values[1] == "换") && values[2] == kParentQuota) {
+            if ((values[1] == "定" || values[1] == "换" || values[1] == "项") && values[2] == kParentQuota) {
                 owner = row;
                 ++matches;
             }
@@ -141,13 +154,13 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
     for (int r = 0; kKind != "部" && r < model->rowCount(parent); ++r) {
         auto row = model->index(r, 0, parent);
         auto values = quotaValues(model, row);
-        const bool temporarilyDeleted = temporaryReadback && values[4].toString().isEmpty() &&
-            values[6] == "0" && values[8] == "0" && row.data(Qt::FontRole).value<QFont>().strikeOut();
+        const bool temporarilyDeleted = temporaryReadback && values[exprCol].toString().isEmpty() &&
+            values[qtyCol] == "0" && values[totalCol] == "0" && row.data(Qt::FontRole).value<QFont>().strikeOut();
         if (temporaryReadback &&
             currentIndexEvidence(model, row)["row_path_session_only"] != readbackTarget[0]) continue;
         if (!kPath.isEmpty() && currentIndexEvidence(model, row)["row_path_session_only"].toString() != kPath) continue;
-        if (values[1] == kKind && values[0] == kCode && values[2] == kName && values[3] == kUnit &&
-            (kSections.isEmpty() || values[6] == kQuantity || temporarilyDeleted) && (!kMatchNote || values[12] == kNote)) {
+        if (values[1] == kKind && values[0] == kCode && values[2] == kName && values[unitCol] == kUnit &&
+            (kSections.isEmpty() || values[qtyCol] == kQuantity || temporarilyDeleted) && (!kMatchNote || values[noteCol] == kNote)) {
             target = row; ++targets;
         }
     }

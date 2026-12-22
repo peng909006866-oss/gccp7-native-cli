@@ -41,8 +41,12 @@ static QWidget *boundBudget(const QJsonValue &expected, bool navigate = false) {
         if (!widget->isVisible() || !widget->inherits("GTPGSPTableView")) continue;
         const auto view = widget->qt_metacast("GlodonAbstractItemView");
         const auto model = view ? modelGetter(view) : nullptr;
-        if (!model || model->thread() != qApp->thread() || model->columnCount() != 13
-                || model->headerData(4, Qt::Horizontal).toString() != "工程量表达式") continue;
+        if (!model || model->thread() != qApp->thread()) continue;
+        const int columns = model->columnCount();
+        const bool estimate = columns == 13 && model->headerData(4, Qt::Horizontal).toString() == "工程量表达式";
+        const bool liaoning = (columns == 17 || columns == 18)
+                && model->headerData(7, Qt::Horizontal).toString() == "工程量表达式";
+        if (!estimate && !liaoning) continue;
         ++budgets;
         budget = widget;
         budgetModel = model;
@@ -72,7 +76,7 @@ static QWidget *boundBudget(const QJsonValue &expected, bool navigate = false) {
 
 static QAction *supplementAction(QWidget *budget) {
     auto frame = budget->parentWidget();
-    while (frame && !frame->inherits("GBEBQGridFrame")) frame = frame->parentWidget();
+    while (frame && !frame->inherits("GBEBQGridFrame") && !frame->inherits("GBQBQGridFrame")) frame = frame->parentWidget();
     if (!frame || !frame->isVisible()) return nullptr;
     QAction *result = nullptr;
     for (auto action : frame->actions()) {
@@ -141,11 +145,12 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
     auto confirm = oneVisible<QAbstractButton>(dialog, "m_pBtnOk");
     auto cancel = oneVisible<QAbstractButton>(dialog, "m_pBtnCancel");
     if (!code || !code->isEnabled() || code->isReadOnly() || !code->text().startsWith("补子目")
-            || !name || !name->isEnabled() || name->isReadOnly() || !name->text().isEmpty()
-            || !quantity || !quantity->isEnabled() || quantity->isReadOnly() || !quantity->text().isEmpty()
-            || !unit || !unit->isEnabled() || !unit->isEditable() || !unit->currentText().isEmpty()
+            || !name || !name->isEnabled() || name->isReadOnly()
+            || !quantity || !quantity->isEnabled() || quantity->isReadOnly()
+            || !unit || !unit->isEnabled() || !unit->isEditable()
             || !confirm || confirm->text() != "确定"
             || !cancel || !cancel->isEnabled() || cancel->text() != "取消") {
+        if (op == "supplement.check" && cancel) cancel->click();
         error = "supplement_default_fields_changed";
         return false;
     }

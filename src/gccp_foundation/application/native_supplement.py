@@ -13,7 +13,7 @@ import uuid
 from .native_build import TEMPLATES, compile_bridge, profile_path
 from .native_cli import Rejected, digest, encoded, initialize_commands, runtime_config
 from .native_delete import load_bridge, save_result
-from .native_runtime import _replace, find_section_path, is_blank_quota, normalize_quantity, render_transport
+from .native_runtime import _replace, displayed_quantity, find_section_path, is_blank_quota, normalize_quantity, render_transport
 from .native_worker_support import Ledger, RuntimeProfile, SessionManager, WindowsDesktop, execution_lock, project_window_prefix, table
 from .ports import SessionContext
 from gccp_foundation.execution.session import exact_project_window
@@ -74,7 +74,8 @@ def reconcile_zero_price_supplement(state, command, inspector):
                     or after.get('business_dispatches') != 0 or not after.get('callback_on_app_thread')):
                 raise Rejected('SUPPLEMENT_SESSION_CHANGED', 'Fresh same-process zero-write readback required')
             original = table(data['capture'], '工程量表达式')
-            parent = find_section_path(original['rows'], request['parent_sections'])['row_path_session_only']
+            parent = data.get('insert_parent') or find_section_path(
+                original['rows'], request['parent_sections'])['row_path_session_only']
             zero_request = {key: value for key, value in request.items() if key != 'fee_components'}
             actual = verify_supplement(original, table(after, '工程量表达式'), zero_request, parent)
             same_window()
@@ -83,6 +84,14 @@ def reconcile_zero_price_supplement(state, command, inspector):
             result.update(status='native_supplement_zero_price_insert_verified_price_not_applied', evidence_id=evidence,
                           quota=actual, price_applied=False, new_business_dispatches=0,
                           remaining_work='Set and verify the reviewed unit price with a new distinct price-edit intent')
+            if len(actual) in (17, 18):
+                from .native_bootstrap import budget_rows_sha256
+                project = store.db.execute('SELECT metadata FROM projects WHERE project_id=?', (project_id,)).fetchone()
+                metadata = json.loads(project['metadata'])
+                metadata['budget_edited_sha256'] = budget_rows_sha256(after)
+                with store._transaction():
+                    store.db.execute('UPDATE projects SET metadata=? WHERE project_id=?',
+                                     (encoded(metadata), project_id))
             result.pop('error', None); save_result(store, result, 'readback_verified')
             return result
 
@@ -135,6 +144,8 @@ def supplement_quota(state, runtime_root, inspector, request, *, check_only=Fals
                     or not snapshot['callback_on_app_thread']):
                 raise Rejected('SUPPLEMENT_SESSION_CHANGED', 'The original application session is required')
             def eligible_anchor(values):
+                if len(values) in (17, 18):
+                    return bool(values[0]) and values[1] in ('项', '定', '换', '借', '借换', '补')
                 return (values[1] in ('定', '换', '补') and bool(values[0])
                         or values[:5] == ['', '定', '', '', ''] and values[6:9] == ['0', '0', '0'])
 
@@ -150,6 +161,9 @@ def supplement_quota(state, runtime_root, inspector, request, *, check_only=Fals
                 navigate = True
             if any(r['values'][0] == request['code'] or r['values'][2] == request['name'] for r in budget['rows']):
                 raise Rejected('SUPPLEMENT_EXISTS', 'This supplemental code or name is already present')
+            insert_parent = parent
+            if len(current['values']) in (17, 18) and current['values'][1] == '项':
+                insert_parent = anchor
             directory = Path(runtime_root).resolve()/'supplement'/uuid.uuid4().hex
             generated = render_transport(TEMPLATES, directory, command, meta['session'], profile,
                                          project_window_prefix(meta['workcopy_path']))
@@ -185,7 +199,8 @@ def supplement_quota(state, runtime_root, inspector, request, *, check_only=Fals
                             fee_components=components, direct_price=constants['kDirectPrice'])
             intent = 'intent.'+uuid.uuid4().hex
             evidence = store.put_evidence(project_id, ctx.session_id, 'native_supplement_preflight',
-                                          dict(request=request, capture=before, intent_id=intent))
+                                          dict(request=request, capture=before, intent_id=intent,
+                                               insert_parent=insert_parent))
             result = dict(command_id=command, status='armed_unknown', runtime=str(directory),
                           preflight_evidence_id=evidence, opened_by_cli=opened, save_dispatches=0)
             with store._transaction():
@@ -197,11 +212,15 @@ def supplement_quota(state, runtime_root, inspector, request, *, check_only=Fals
                 result.update(ipc_records=bridge.records, business_dispatches=dispatched['business_dispatches'])
                 if after['supplement_dialogs'] or after['other_modals'] or dispatched['business_dispatches'] != 1:
                     raise ValueError('Supplement confirmation requires a closed form and one native dispatch')
-                target = verify_supplement(budget, table(after, '工程量表达式'), request, parent)
+                target = verify_supplement(budget, table(after, '工程量表达式'), request, insert_parent)
                 proof = store.put_evidence(project_id, ctx.session_id, 'native_supplement_readback',
                                            dict(capture=after, dispatch=dispatched, preflight_evidence_id=evidence))
                 result.update(status='native_supplement_readback_verified_not_saved', quota=target, evidence_id=proof,
                               fee_components=components, direct_price=constants['kDirectPrice'])
+                if len(target) in (17, 18):
+                    from .native_bootstrap import budget_rows_sha256
+                    meta['budget_edited_sha256'] = budget_rows_sha256(after)
+                    manager._metadata(project_id, meta)
                 save_result(store, result, 'readback_verified')
                 return result
             except (InvalidOperation, ValueError, OSError, RuntimeError) as exc:
@@ -241,7 +260,22 @@ def verify_supplement(before, after, request, parent):
     values = row['values']
     price = sum(Decimal(v) for v in request.get('fee_components', {}).values())
     amount = (Decimal(request['quantity']) * price).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
-    if (row['row_path_session_only'].rsplit('/', 1)[0] != parent
+    ln = len(values) in (17, 18)
+    if ln:
+        ln24 = len(values) == 18
+        price_col, total_col, comp_price_col, comp_total_col = (10, 11, 12, 13) if ln24 else (9, 10, 11, 12)
+        def optional_decimal(text):
+            return Decimal(text) if text not in ('', None) else None
+        if (row['row_path_session_only'].rsplit('/', 1)[0] != parent
+                or values[1] != '补'
+                or values[2] != request['name'] or values[5] != request['unit']
+                or Decimal(values[7]) != Decimal(request['quantity'])
+                or Decimal(values[8]) != Decimal(displayed_quantity(request['unit'], request['quantity']))
+                or Decimal(values[price_col]) != price or Decimal(values[total_col]) != amount
+                or optional_decimal(values[comp_price_col]) not in (None, price)
+                or optional_decimal(values[comp_total_col]) not in (None, amount)):
+            raise ValueError('Supplemental row identity, quantities or reviewed direct costs differ')
+    elif (row['row_path_session_only'].rsplit('/', 1)[0] != parent
             or values[1] != '补'
             or values[2:4] != [request['name'], request['unit']]
             or Decimal(values[4]) != Decimal(request['quantity']) or Decimal(values[6]) != Decimal(request['quantity'])
@@ -251,12 +285,17 @@ def verify_supplement(before, after, request, parent):
     def normalized(model, exclude=None):
         result = []
         for r in model['rows']:
-            if r is exclude or is_blank_quota(r['values']):
+            if r is exclude or (not ln and is_blank_quota(r['values'])):
                 continue
             v = r['values']
             # Only monetary totals of the inserted row's ancestors may change.
             if row['row_path_session_only'].startswith(r['row_path_session_only'] + '/'):
-                v = v[:7] + v[10:]
+                if len(v) == 17:
+                    v = v[:9] + v[13:]
+                elif len(v) == 18:
+                    v = v[:10] + v[14:]
+                else:
+                    v = v[:7] + v[10:]
             result.append((r['depth'], v))
         return result
 

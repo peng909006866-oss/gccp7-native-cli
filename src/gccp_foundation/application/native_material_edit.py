@@ -673,6 +673,38 @@ def cancel_pending_quantity_edit(state, command_id):
 def verify_batch_amounts(budget, path):
     """Bound batches to simple additive quotas and directly proportional main materials."""
     owner = budget[path]['values']
+    if len(owner) in (17, 18):
+        ln24 = len(owner) == 18
+        price_cols = (10, 11, 12, 13) if ln24 else (9, 10, 11, 12)
+        for key, row in budget.items():
+            if key != path and not key.startswith(path + '/'):
+                continue
+            values = row['values']
+            if len(values) not in (17, 18):
+                raise Rejected('QUANTITY_SNAPSHOT_INVALID', f'Mixed budget row width at {key}')
+            if key != path:
+                parent = budget[key.rsplit('/', 1)[0]]['values']
+                try:
+                    share = Decimal(values[6])
+                    expected = Decimal(parent[8]) * share
+                except (ArithmeticError, ValueError) as exc:
+                    raise Rejected('QUANTITY_CHILD_MISMATCH', f'Unverified child quantity at {key}') from exc
+                if not share.is_finite() or abs(Decimal(values[8]) - expected) > Decimal('0.0001'):
+                    raise Rejected('QUANTITY_CHILD_MISMATCH', f'Unverified child quantity at {key}')
+            quantity = Decimal(values[8])
+            for price_index, total_index in ((price_cols[0], price_cols[1]), (price_cols[2], price_cols[3])):
+                if not values[price_index] or not values[total_index]:
+                    continue
+                try:
+                    amount = (quantity * Decimal(values[price_index])).quantize(
+                        Decimal('0.01'), rounding=ROUND_HALF_UP)
+                    total = Decimal(values[total_index])
+                except (ArithmeticError, ValueError) as exc:
+                    raise Rejected('QUANTITY_AMOUNT_MISMATCH', f'Amount unavailable at {key}') from exc
+                if not amount.is_finite() or abs(total - amount) > Decimal('0.01'):
+                    raise Rejected('QUANTITY_AMOUNT_MISMATCH',
+                                   f'Quantity and unit price do not verify the amount at {key}')
+        return
     for key, row in budget.items():
         if key != path and not key.startswith(path + '/'):
             continue
@@ -689,6 +721,8 @@ def verify_quantity_readback(ctx, request, target, original, current, after):
     path = request['path']
     old = original[path]['values']
     actual = current[path]['values']
+    if len(old) in (17, 18):
+        return verify_ln_quantity_readback(ctx, request, target, original, current, after)
     if (after['pid'] != ctx.pid or after['created_filetime'] != ctx.created_filetime
             or target['path'] != path or target['material'] != old
             or target['column'] != 4 or target['value'] != request['value']
@@ -718,6 +752,44 @@ def verify_quantity_readback(ctx, request, target, original, current, after):
     return actual
 
 
+def verify_ln_quantity_readback(ctx, request, target, original, current, after):
+    path = request['path']
+    old = original[path]['values']
+    actual = current[path]['values']
+    ln24 = len(old) == 18
+    derived = {7, 8, 11, 13} if ln24 else {7, 8, 10, 12}
+    total_col = 13 if ln24 else 12
+    if (after['pid'] != ctx.pid or after['created_filetime'] != ctx.created_filetime
+            or target['path'] != path or target['material'] != old
+            or target['column'] != 7 or target['value'] != request['value']
+            or old[7] != request['expected'] or actual[7] != request['value']
+            or Decimal(actual[8]) != Decimal(displayed_quantity(old[5], request.get('evaluated_quantity', request['value'])))
+            or any(actual[i] != old[i] for i in range(len(old)) if i not in derived)
+            or original.keys() != current.keys()):
+        raise Rejected('QUANTITY_READBACK_MISMATCH', 'Original quantity write is not verified')
+    if 'batch_id' in request:
+        verify_batch_amounts(current, path)
+        delta = Decimal(actual[total_col]) - Decimal(old[total_col])
+    for key, row in original.items():
+        if key == path:
+            continue
+        previous, observed = row['values'], current[key]['values']
+        if path.startswith(key + '/'):
+            if any(observed[i] != previous[i] for i in range(len(previous)) if i not in derived):
+                raise Rejected('QUANTITY_READBACK_MISMATCH', 'An unrelated budget field changed')
+            if 'batch_id' in request:
+                if not previous[total_col] or not observed[total_col]:
+                    raise Rejected('QUANTITY_AMOUNT_MISMATCH', f'Ancestor amount required at {key}')
+                if abs((Decimal(observed[total_col]) - Decimal(previous[total_col])) - delta) > Decimal('0.01'):
+                    raise Rejected('QUANTITY_AMOUNT_MISMATCH', f'Ancestor amount did not follow the quota at {key}')
+        elif key.startswith(path + '/'):
+            if any(observed[i] != previous[i] for i in range(len(previous)) if i not in derived):
+                raise Rejected('QUANTITY_READBACK_MISMATCH', 'An unrelated budget field changed')
+        elif previous != observed:
+            raise Rejected('QUANTITY_READBACK_MISMATCH', 'An unrelated budget field changed')
+    return actual
+
+
 def batch_quantity_dispatch(result, data, ctx):
     """Recover a completed native receipt even if the CLI stopped before updating its ledger."""
     runtime = Path(result['runtime'])
@@ -734,10 +806,15 @@ def batch_quantity_dispatch(result, data, ctx):
     sent = record['request']
     receipt = record.get('receipt') or {}
     nonce = sent.get('nonce', '')
-    before = rows(table(data['capture'], '工程量表达式'))
+    budget_table = table(data['capture'], '工程量表达式')
+    before = rows(budget_table)
     path = request['path']
-    expected = dict(path=path, value=request['value'], column=4, material=before[path]['values'],
+    expected = dict(path=path, value=request['value'],
+                    column=7 if len(before[path]['values']) in (17, 18) else 4,
+                    material=before[path]['values'],
                     quota=before[path.rsplit('/', 1)[0]]['values'])
+    if len(before[path]['values']) in (17, 18):
+        expected['budget_headers'] = budget_table['headers']
     if (not re.fullmatch('[0-9a-f]{32}', nonce) or record.get('operation') != 'material.edit'
             or sent.get('operation') != 'material.edit' or sent.get('command_id') != request['batch_id']
             or result['command_id'] != request['command_id'] or sent.get('expected_target') != expected

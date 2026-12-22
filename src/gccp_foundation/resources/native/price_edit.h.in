@@ -2,6 +2,7 @@
 #include <QAbstractButton>
 #include <QLabel>
 #include <QTimer>
+#include <QTreeWidget>
 
 static bool nativeOperation(const QJsonObject &request, QJsonObject &out, QString &error) {
     const auto op = request["operation"].toString();
@@ -73,6 +74,25 @@ static bool nativeOperation(const QJsonObject &request, QJsonObject &out, QStrin
         } else {
             bar->setCurrentIndex(slot);
         }
+        if (label == "人材机汇总") {
+            QTreeWidget *resourceTree = nullptr;
+            QTreeWidgetItem *allItem = nullptr;
+            int trees = 0;
+            for (auto widget : QApplication::allWidgets()) {
+                if (!widget->isVisible()) continue;
+                auto tree = qobject_cast<QTreeWidget*>(widget);
+                if (!tree) continue;
+                for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                    auto item = tree->topLevelItem(i);
+                    if (item->text(0) == "所有人材机") { resourceTree = tree; allItem = item; ++trees; }
+                }
+            }
+            if (trees == 1) {
+                resourceTree->setCurrentItem(allItem);
+                allItem->setSelected(true);
+                out["resource_tree_selected"] = "所有人材机";
+            }
+        }
         out["selected_view"] = label;
         return true;
     }
@@ -84,14 +104,29 @@ static bool nativeOperation(const QJsonObject &request, QJsonObject &out, QStrin
         "?model@GlodonAbstractItemView@@QEBAPEAVQAbstractItemModel@@XZ"));
     QSet<QAbstractItemModel*> models;
     QWidget *summaryView = nullptr;
+    int priceColumn = -1, sourceColumn = -1, lockColumn = -1;
     if (getter) for (auto widget : QApplication::allWidgets()) {
         if (!widget->isVisible()) continue;
         auto view = widget->qt_metacast("GlodonAbstractItemView");
         auto model = view ? getter(view) : nullptr;
-        if (model && model->thread() == qApp->thread() && model->columnCount() == 18
+        if (!model || model->thread() != qApp->thread()) continue;
+        const int columns = model->columnCount();
+        const bool standard = columns == 18
             && model->headerData(6, Qt::Horizontal).toString() == "市场价"
             && model->headerData(8, Qt::Horizontal).toString() == "价格来源"
-            && model->headerData(9, Qt::Horizontal).toString() == "市场价锁定") {
+            && model->headerData(9, Qt::Horizontal).toString() == "市场价锁定";
+        const bool liaoning = columns == 33
+            && model->headerData(8, Qt::Horizontal).toString() == "不含税市场价"
+            && model->headerData(13, Qt::Horizontal).toString() == "价格来源"
+            && model->headerData(18, Qt::Horizontal).toString() == "市场价锁定";
+        if (standard || liaoning) {
+            if (priceColumn < 0) {
+                priceColumn = standard ? 6 : 8;
+                sourceColumn = standard ? 8 : 13;
+                lockColumn = standard ? 9 : 18;
+            } else if (priceColumn != (standard ? 6 : 8)) {
+                error = "price_summary_layout_conflict"; return false;
+            }
             models.insert(model);
             if (widget->inherits("GTPGSPTableView")) summaryView = widget;
         }
@@ -106,11 +141,13 @@ static bool nativeOperation(const QJsonObject &request, QJsonObject &out, QStrin
         QJsonArray values;
         for (int col = 0; col < model->columnCount(); ++col) values.append(model->index(row, col).data().toString());
         if (values != expected) continue;
-        priceCell = model->index(row, 6);
-        sourceCell = model->index(row, 8);
+        priceCell = model->index(row, priceColumn);
+        sourceCell = model->index(row, sourceColumn);
         ++matches;
     }
-    if (matches != 1 || expected.at(9) != "false" || (!target["replace"].toBool() && expected.at(6) != "0")) {
+    if (matches != 1 || expected.size() != model->columnCount()
+            || expected.at(lockColumn).toString() != "false"
+            || (!target["replace"].toBool() && expected.at(priceColumn).toString() != "0")) {
         error = "price_target_changed"; return false;
     }
     out["price_editable"] = bool(priceCell.flags() & Qt::ItemIsEditable);
@@ -130,10 +167,10 @@ static bool nativeOperation(const QJsonObject &request, QJsonObject &out, QStrin
             bool same = true;
             for (int col = 0; col < 6; ++col)
                 if (owner->index(row, col).data().toString() != expected.at(col).toString()) same = false;
-            if (same) { source = owner->index(row, 8); ++updatedRows; }
+            if (same) { source = owner->index(row, sourceColumn); ++updatedRows; }
         }
         if (updatedRows != 1 || !source.isValid()) { error = "direct_price_index_changed"; return false; }
-        const auto shown = source.sibling(source.row(), 6).data().toString();
+        const auto shown = source.sibling(source.row(), priceColumn).data().toString();
         bool shownOk = false, wantedOk = false;
         const double actual = shown.toDouble(&shownOk);
         const double wanted = target["price"].toString().toDouble(&wantedOk);

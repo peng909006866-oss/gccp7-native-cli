@@ -28,12 +28,13 @@ def require_unchanged(fields, before, after):
 def missing_market_prices(rows):
     """Classify only positive-use resource rows; keep native flags and identities."""
     missing, unclassified = [], []
+    price_index = 8 if rows and len(rows[0]) == 33 else 6
     for row in rows:
         try:
             quantity = display_decimal(row[5])
             if quantity is None or quantity <= 0:
                 continue
-            price = display_decimal(row[6])
+            price = display_decimal(row[price_index])
         except (InvalidOperation, ValueError, IndexError):
             unclassified.append(row)
             continue

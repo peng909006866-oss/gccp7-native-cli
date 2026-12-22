@@ -24,7 +24,20 @@ from gccp_foundation.storage.native_save_attempts import NativeSaveAttempts
 SUMMARY_HEADERS = ['编码', '类别', '名称', '规格型号', '单位', '数量', '市场价', '市场价合计',
                    '价格来源', '市场价锁定', '输出标记', '产地', '厂家', '品牌', '送达地点',
                    '质量等级', '供应时间', '备注']
-SUMMARY_HEADER_VARIANTS = (SUMMARY_HEADERS, SUMMARY_HEADERS[:16] + ['供货时间', '备注'])
+LN_SUMMARY_HEADERS = ['编码', '类别', '名称', '规格型号', '单位', '数量', '不含税预算价', '含税预算价',
+                      '不含税市场价', '含税市场价', '税率(%)', '不含税市场价合计', '含税市场价合计',
+                      '价格来源', '价差', '价差合计', '供货方式', '甲供数量', '市场价锁定', '输出标记',
+                      '三材类别', '三材系数', '产地', '厂家', '是否暂估', '二次分析', '直接修改单价',
+                      '质量等级', '品牌', '供应时间', '交货方式', '送达地点', '备注']
+SUMMARY_HEADER_VARIANTS = (SUMMARY_HEADERS, SUMMARY_HEADERS[:16] + ['供货时间', '备注'],
+                           LN_SUMMARY_HEADERS)
+
+
+def summary_columns(rows):
+    if rows and len(rows[0]) == len(LN_SUMMARY_HEADERS):
+        return dict(price=8, total=11, source=13, lock=18, supplier=23, brand=28,
+                    ln=True, allowed={8, 9, 11, 12, 13, 14, 15, 26})
+    return dict(price=6, total=7, source=8, lock=9, supplier=12, brand=13, ln=False, allowed=set())
 
 
 @contextmanager
@@ -114,12 +127,16 @@ def reviewed_price(item):
 
 
 def matches_current_price(item, row):
+    columns = summary_columns([row])
     expected = item.get('expected_current')
-    if expected is None:
-        return Decimal(row[6]) == 0
-    return (set(expected) == {'price', 'source', 'quantity'}
-            and Decimal(row[6]) == Decimal(str(expected['price']))
-            and row[8] == expected['source'] and row[5] == str(expected['quantity']))
+    try:
+        if expected is None:
+            return Decimal(row[columns['price']]) == 0
+        return (set(expected) == {'price', 'source', 'quantity'}
+                and Decimal(row[columns['price']]) == Decimal(str(expected['price']))
+                and row[columns['source']] == expected['source'] and row[5] == str(expected['quantity']))
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def build_price_bridge(directory, command, meta, profile):
@@ -142,10 +159,18 @@ def verify_price_delta(before, after, key, price, source, source_set, *, staged=
 
 def verify_price_batch(before, after, changes, *, staged=False, quote_metadata=None):
     def same_price(value, expected):
-        return abs(Decimal(value) - Decimal(expected)) <= Decimal('0.000000001')
+        try:
+            return abs(Decimal(value) - Decimal(expected)) <= Decimal('0.000000001')
+        except (InvalidOperation, ValueError, TypeError):
+            return False
+
+    sample = next(iter(before.values()), None) or next(iter(after.values()), None)
+    columns = summary_columns([sample] if sample else [])
+    ln = columns['ln']
 
     def is_derived(row):
-        return row[2].startswith('其他') and row[3].startswith('占') and row[4] == '元' and row[6] == '1'
+        return (not ln and row[2].startswith('其他') and row[3].startswith('占')
+                and row[4] == '元' and row[6] == '1')
 
     def derived_rows(snapshot):
         return sorted(tuple(row[:5] + row[6:7] + row[8:]) for row in snapshot.values() if is_derived(row))
@@ -159,7 +184,7 @@ def verify_price_batch(before, after, changes, *, staged=False, quote_metadata=N
     if not changes.keys() <= before.keys():
         raise ValueError('A requested target is missing from the eligible baseline')
     before, after = before.copy(), after.copy()
-    if not staged:
+    if not staged and not ln:
         for key, (price, source) in changes.items():
             if key in after:
                 continue
@@ -188,6 +213,20 @@ def verify_price_batch(before, after, changes, *, staged=False, quote_metadata=N
         if identity in changes:
             price, source = changes[identity]
             offer = (quote_metadata or {}).get(identity, {})
+            if ln:
+                if (len(actual) != len(row) or actual[:6] != row[:6]
+                        or actual[columns['lock']] != row[columns['lock']]
+                        or any(actual[i] != row[i] for i in range(len(row)) if i not in columns['allowed'])
+                        or not same_price(actual[columns['price']], price)
+                        or abs(Decimal(actual[columns['total']]) -
+                               (Decimal(row[5]) * Decimal(price)).quantize(Decimal('0.01'), rounding='ROUND_HALF_UP'))
+                           > Decimal('0.01')
+                        or actual[columns['supplier']] not in (row[columns['supplier']], offer.get('supplier'))
+                        or actual[columns['brand']] not in (row[columns['brand']], offer.get('brand'))
+                        or actual[columns['source']] != source):
+                    raise ValueError('Target price or source readback differs')
+                observed[identity] = actual
+                continue
             if (actual[:6] != row[:6] or actual[9:12] != row[9:12] or actual[14:] != row[14:]
                     or actual[12] not in (row[12], offer.get('supplier'))
                     or actual[13] not in (row[13], offer.get('brand')) or not same_price(actual[6], price)
@@ -200,6 +239,9 @@ def verify_price_batch(before, after, changes, *, staged=False, quote_metadata=N
                 raise ValueError('Target price or source readback differs')
             observed[identity] = actual
         elif actual != row:
+            if ln and row[13] == '自动汇总' and len(actual) == len(row) and all(
+                    actual[i] == row[i] for i in range(len(row)) if i not in {8, 9, 11, 12, 14, 15}):
+                continue
             raise ValueError('An unrelated resource row changed')
     return observed
 
@@ -282,7 +324,8 @@ def price_command(state, runtime_root, project_id, *, operation, command_id=None
                     return dict(view=operation, count=len(table(capture, '工程量表达式')['rows']), business_dispatches=0)
                 rows = summary(capture)
                 missing, unclassified = missing_market_prices(rows)
-                return dict(view=operation, count=len(rows), headers=SUMMARY_HEADERS, rows=rows,
+                headers = LN_SUMMARY_HEADERS if rows and len(rows[0]) == len(LN_SUMMARY_HEADERS) else SUMMARY_HEADERS
+                return dict(view=operation, count=len(rows), headers=headers, rows=rows,
                             missing_price_count=len(missing), missing_price_rows=missing,
                             unclassified_price_count=len(unclassified), unclassified_price_rows=unclassified,
                             business_dispatches=0)
@@ -297,7 +340,8 @@ def price_command(state, runtime_root, project_id, *, operation, command_id=None
                 if len(candidates) != 1:
                     raise Rejected('PRICE_TARGET_CHANGED', 'The reviewed resource must resolve to one row')
                 identity, row = candidates[0]
-                if Decimal(row[5]) <= 0 or row[9] != 'false':
+                columns = summary_columns([row])
+                if Decimal(row[5]) <= 0 or row[columns['lock']] != 'false':
                     raise Rejected('PRICE_TARGET_CHANGED', 'Exact target must still have positive usage and an unlocked price')
                 target = dict(row=row, price=price, source=source, replace='expected_current' in item)
                 check = bridge.call('price.check', expected_target=target)
@@ -399,8 +443,10 @@ def record_price_batch(store, project_id, ctx, result, capture, observed, change
     for key, (_, source) in changes.items():
         row = observed[key]
         quote = quotes[key]
-        fields = {'source': (source, row[8]), 'supplier': (quote.get('supplier'), row[12]),
-                  'brand': (quote.get('brand'), row[13])}
+        columns = summary_columns([row])
+        fields = {'source': (source, row[columns['source']]),
+                  'supplier': (quote.get('supplier'), row[columns['supplier']]),
+                  'brand': (quote.get('brand'), row[columns['brand']])}
         items.append(dict(row=row, target=key, source=source, quote=quote,
                           metadata_readback={field: actual for field, (_, actual) in fields.items()},
                           metadata_unconfirmed=[field for field, (expected, actual) in fields.items()
@@ -534,8 +580,10 @@ def reconcile_price(state, command_id, *, refresh_view=False, confirm_staged=Fal
                 if blocked:
                     for key, (price, source) in list(completed.items()):
                         row = snapshot.get(key)
-                        if row and Decimal(row[6]) == Decimal(price) and row[8] == '自行询价':
-                            completed[key] = price, row[8]
+                        if row:
+                            columns = summary_columns([row])
+                            if Decimal(row[columns['price']]) == Decimal(price) and row[columns['source']] == '自行询价':
+                                completed[key] = price, row[columns['source']]
                     result['quote_source_retained_in_evidence'] = True
                 observed = verify_price_batch(baseline, snapshot, completed, quote_metadata=quotes)
                 result['remaining_targets'] = remaining
@@ -552,7 +600,8 @@ def reconcile_price(state, command_id, *, refresh_view=False, confirm_staged=Fal
             original = operations[0]
             dispatch = original['receipt'] or {}
             baseline = indexed_summary(before['capture'])
-            candidates = [identity for identity, row in baseline.items() if identity[:5] == key and row[6] == '0']
+            candidates = [identity for identity, row in baseline.items()
+                          if identity[:5] == key and row[summary_columns([row])['price']] == '0']
             if len(candidates) != 1:
                 raise Rejected('PRICE_EVIDENCE_MISMATCH', 'The original price target is ambiguous')
             key = candidates[0]

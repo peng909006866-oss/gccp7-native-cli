@@ -15,13 +15,20 @@ from .native_delete import save_result
 from .native_material_edit import (batch_quantity_dispatch, build_material_bridge, verify_batch_amounts,
                                    verify_quantity_readback)
 from .native_runtime import displayed_quantity, normalize_quantity
-from .native_worker_support import Ledger, RuntimeProfile, SessionManager, WindowsDesktop, execution_lock, rows, table
+from .native_worker_support import (LN2024_GBQ_HEADERS, LN_GBQ_HEADERS, Ledger, RuntimeProfile, SessionManager,
+                                   WindowsDesktop, execution_lock, rows, table)
 from .ports import SessionContext
 from gccp_foundation.storage.native_save_attempts import NativeSaveAttempts
 
 
 HEADERS = ['编码', '类别', '名称', '单位', '工程量表达式', '含量', '工程量', '单价', '合价',
            '全费合价', '单位指标', '汇总类别', '备注']
+
+
+def quantity_fields(values):
+    if len(values) in (17, 18):
+        return values[7], values[8], values[13 if len(values) == 18 else 12]
+    return values[4], values[6], values[8]
 
 
 def budget_snapshot(capture, *, post_edit=False):
@@ -32,9 +39,13 @@ def budget_snapshot(capture, *, post_edit=False):
             or capture.get('active_menu_actions') or not isinstance(capture.get('tables'), list)):
         raise Rejected('QUANTITY_SNAPSHOT_INVALID', 'Use the successful native-inspect result')
     budget = table(capture, '工程量表达式')
-    if (budget['headers'] != HEADERS or not budget.get('model_id_session_only')
+    headers = budget['headers']
+    if headers != HEADERS and headers not in (LN_GBQ_HEADERS, LN2024_GBQ_HEADERS):
+        raise Rejected('QUANTITY_SNAPSHOT_INVALID', 'A complete budget with unique paths is required')
+    width = len(headers)
+    if (not budget.get('model_id_session_only')
             or not budget.get('widget_id_session_only') or len(rows(budget)) != len(budget['rows'])
-            or any(len(r['values']) != len(HEADERS) or not all(isinstance(v, str) for v in r['values'])
+            or any(len(r['values']) != width or not all(isinstance(v, str) for v in r['values'])
                    or r['depth'] != r['row_path_session_only'].count('/') - 1 for r in budget['rows'])):
         raise Rejected('QUANTITY_SNAPSHOT_INVALID', 'A complete budget with unique paths is required')
     return budget
@@ -72,6 +83,24 @@ def review_items(snapshot, request):
         old = original.get(path, {}).get('values')
         parent = original.get(path.rsplit('/', 1)[0], {}).get('values')
         value = normalize_quantity(item['value'])
+        if old and parent and len(old) in (17, 18):
+            if (not ((old[1] == '项' and parent[1] == '部') or (old[1] in ('定', '换') and parent[1] == '项'))
+                    or old[0] != item['quota_code'] or not old[2] or not old[5]
+                    or not re.fullmatch(r'\d+(?:\.\d{1,4})?', old[7])
+                    or old[7] != item['expected'] or normalize_quantity(old[7]) == value
+                    or Decimal(old[8]) != Decimal(displayed_quantity(old[5], old[7]))):
+                raise Rejected('QUOTA_TARGET_MISMATCH', f'Item {index} differs or does not change the reviewed quota')
+            displayed_quantity(old[5], value)
+            verify_batch_amounts(original, path)
+            ancestor = path.rsplit('/', 1)[0]
+            total_col = 13 if len(old) == 18 else 12
+            while ancestor:
+                if not Decimal(original[ancestor]['values'][total_col]).is_finite():
+                    raise Rejected('QUANTITY_AMOUNT_MISMATCH', 'Ancestor amount required')
+                ancestor = ancestor.rsplit('/', 1)[0]
+            targets.append(dict(path=path, material=old, quota=parent, column=7, value=value,
+                                budget_headers=budget['headers']))
+            continue
         if (not old or not parent or parent[1] != '部' or old[1] not in ('定', '换')
                 or old[0] != item['quota_code'] or not old[2] or not old[3] or old[4] != item['expected']
                 or normalize_quantity(old[4]) == value
@@ -211,9 +240,14 @@ def quantity_batch(state, runtime_root, project_id, command_id, snapshot, reques
                 path = step['target']['path']
                 old = step['target']['material']
                 target = dict(step['target'], quota=original[path.rsplit('/', 1)[0]]['values'])
+                if len(old) in (17, 18):
+                    ln_request = dict(quota_unit=old[5], quota_note=old[16 if len(old) == 17 else 17],
+                                      expected=old[7])
+                else:
+                    ln_request = dict(quota_unit=old[3], quota_note=old[12], expected=old[4])
                 row_request = dict(command_id=key, project_id=project_id, field='quantity', path=path,
-                                   quota_code=old[0], quota_name=old[2], quota_unit=old[3], quota_note=old[12],
-                                   expected=old[4], value=target['value'], batch_id=command_id)
+                                   quota_code=old[0], quota_name=old[2], value=target['value'],
+                                   batch_id=command_id, **ln_request)
                 proof = store.put_evidence(project_id, ctx.session_id, 'native_material_edit_preflight',
                     dict(request=row_request, capture=before, intent_id=step['intent'], plan_evidence_id=batch['plan_evidence_id']))
                 result = dict(command_id=key, status='armed_unknown', runtime=str(directory), batch_id=command_id,
@@ -247,8 +281,10 @@ def quantity_batch(state, runtime_root, project_id, command_id, snapshot, reques
                     raise Rejected('NEEDS_RECONCILIATION', f'Stopped at {index}/{len(plan)}. Inspect {key}. No replay') from exc
                 result.update(status='native_quota_quantity_verified_not_saved', business_dispatches=1,
                               target_path=path, quota=actual, evidence_id=evidence, ipc_records=bridge.records[first:])
-                batch['verified'].append(dict(command_id=key, path=path, old=old[4], expression=actual[4],
-                                              quantity=actual[6], total=actual[8], evidence_id=evidence,
+                expression, shown, total = quantity_fields(actual)
+                batch['verified'].append(dict(command_id=key, path=path, old=quantity_fields(old)[0],
+                                              expression=expression, quantity=shown, total=total,
+                                              evidence_id=evidence,
                                               elapsed_ms=round((time.perf_counter()-row_start)*1000),
                                               readback='inline+inspect' if index == len(plan) else 'inline'))
                 batch['active_command_id'] = None
@@ -258,6 +294,8 @@ def quantity_batch(state, runtime_root, project_id, command_id, snapshot, reques
                                  elapsed_ms=round((time.perf_counter()-started)*1000))
                 record_progress(store, batch, signature, child, 'readback_verified')
                 before, original = after, current
+            meta['budget_edited_sha256'] = budget_rows_sha256(after)
+            manager._metadata(project_id, meta)
             if audit:
                 # A committed write cannot be reported as an unsubmitted request on audit failure.
                 try:
@@ -320,14 +358,21 @@ def reconcile_batch_step(store, ctx, result, pre, dispatch, after, actual):
     result.update(status='native_quota_quantity_verified_not_saved', evidence_id=evidence, quota=actual,
                   target_path=req['path'], business_dispatches=1, readonly_reconciled=True, new_business_dispatches=0)
     result.pop('error', None)
+    expression, shown, total = quantity_fields(actual)
     parent['verified'].append(dict(command_id=req['command_id'], path=req['path'], old=req['expected'],
-                                   expression=actual[4], quantity=actual[6], total=actual[8],
+                                   expression=expression, quantity=shown, total=total,
                                    evidence_id=evidence, elapsed_ms=None, readback='reconciled'))
     parent['active_command_id'] = None
     if i+1 == parent['count']:
         parent.update(status='native_quantity_batch_verified_not_saved', business_dispatches=i+1,
                       budget_sha256=current_hash, evidence_id=evidence, elapsed_ms=None)
     record_progress(store, parent, signature, dict(request=req, result=result), 'readback_verified')
+    project = store.db.execute('SELECT metadata FROM projects WHERE project_id=?', (ctx.project_id,)).fetchone()
+    metadata = json.loads(project['metadata'])
+    metadata['budget_edited_sha256'] = current_hash
+    with store._transaction():
+        store.db.execute('UPDATE projects SET metadata=? WHERE project_id=?',
+                         (encoded(metadata), ctx.project_id))
     return result
 
 
@@ -433,10 +478,11 @@ def audit_quantity_batch(state, project_id, command_id, snapshot, *, allow_parti
             actual = verify_quantity_readback(ctx, req, step['target'], original, updated, after)
             if projection is not None:
                 require(budget_rows_sha256(after) == projection['steps'][i]['budget_sha256'])
+            expression, shown, total = quantity_fields(actual)
             require(actual == child['quota'] and summary['path'] == req['path'] and summary['old'] == req['expected']
-                    and summary['expression'] == actual[4] and summary['quantity'] == actual[6]
-                    and summary['total'] == actual[8])
-            inverse.append(dict(path=req['path'], quota_code=actual[0], expected=actual[4], value=req['expected']))
+                    and summary['expression'] == expression and summary['quantity'] == shown
+                    and summary['total'] == total)
+            inverse.append(dict(path=req['path'], quota_code=actual[0], expected=expression, value=req['expected']))
             previous = after
         require(previous and budget_rows_sha256(previous) == final_hash)
         # Literal formatting is significant. Do not propose a reversal that would normalize the old expression.

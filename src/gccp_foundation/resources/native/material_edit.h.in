@@ -149,7 +149,9 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
     }
     if (op != "material.check" && op != "material.edit") { error = "quantity_only"; return false; }
     const auto requested = req["expected_target"].toObject();
-    if (requested["column"].toInt() != 4 || requested.contains("project_name") ||
+    const int requestedWidth = requested["budget_headers"].toArray().size();
+    const int requestedColumn = (requestedWidth == 17 || requestedWidth == 18) ? 7 : 4;
+    if (requested["column"].toInt() != requestedColumn || requested.contains("project_name") ||
             requested.contains("quota_path") || requested.contains("concrete_grade")) {
         error = "quantity_only"; return false;
     }
@@ -160,8 +162,17 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
         // Parent amounts may have been recomputed by an earlier verified row.
         auto parent = approved["quota"].toArray();
         auto liveParent = requested["quota"].toArray();
-        if (parent.size() != 13 || liveParent.size() != 13) { error = "quantity_parent_changed"; return false; }
-        for (int i = 7; i <= 9; ++i) parent.replace(i, liveParent.at(i));
+        const int parentWidth = parent.size();
+        if (parentWidth != liveParent.size() || (parentWidth != 13 && parentWidth != 17 && parentWidth != 18)) {
+            error = "quantity_parent_changed"; return false;
+        }
+        if (parentWidth == 13) {
+            for (int i = 7; i != 10; ++i) parent.replace(i, liveParent.at(i));
+        } else if (parentWidth == 17) {
+            for (int i : {7, 8, 10, 12}) parent.replace(i, liveParent.at(i));
+        } else {
+            for (int i : {7, 8, 11, 13}) parent.replace(i, liveParent.at(i));
+        }
         approved["quota"] = parent;
         if (approved != requested || step["intent"].toString().isEmpty() ||
                 step["intent"] != req["outer_intent_id"]) {

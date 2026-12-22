@@ -91,14 +91,17 @@ def verified_delta(before, after, mode):
         new_outside[k] = {**row, 'row_path_session_only': k}
     totals = {}
     try:
-        amount = Decimal(target['values'][8])
+        width = len(target['values'])
+        total_index = 13 if width == 18 else (12 if width == 17 else 8)
+        amount = Decimal(target['values'][total_index])
         for k in affected:
             prev, curr = old_outside[k]['values'], new_outside[k]['values']
-            old_total, new_total = Decimal(prev[8]), Decimal(curr[8])
+            old_total, new_total = Decimal(prev[total_index]), Decimal(curr[total_index])
             if abs(old_total - new_total - amount) > Decimal('0.01'):
                 raise ValueError('GCCP subtotal did not change by the target amount')
-            totals[k] = {'before':prev[8], 'after':curr[8]}
-            old_outside[k] = {**old_outside[k], 'values':prev[:8]+curr[8:9]+prev[9:]}
+            totals[k] = {'before':prev[total_index], 'after':curr[total_index]}
+            old_outside[k] = {**old_outside[k],
+                              'values': prev[:total_index] + curr[total_index:total_index+1] + prev[total_index+1:]}
     except (InvalidOperation, KeyError) as exc:
         raise ValueError('GCCP subtotal readback unavailable') from exc
     if old_outside != new_outside:
@@ -137,9 +140,10 @@ def delete_quota(state, runtime_root, request):
     if mode not in ACTIONS:
         raise Rejected('DELETE_MODE_INVALID', 'Choose temporary or permanent explicitly')
     parent_quota = request.get('parent_quota')
-    if ((request.get('kind') == '主') != bool(parent_quota)
-            or (parent_quota and (mode != 'temporary' or not sections or len(parent_quota) > 256
-                                  or any(ord(char) < 32 for char in parent_quota)))):
+    if (parent_quota and (not sections or len(parent_quota) > 256
+                          or any(ord(char) < 32 for char in parent_quota))):
+        raise Rejected('DELETE_SCOPE_INVALID', 'Parent quota requires a section path and a bounded name')
+    if request.get('kind') == '主' and (mode != 'temporary' or not parent_quota):
         raise Rejected('DELETE_SCOPE_INVALID', 'Main material temporary deletion requires its exact parent quota')
     store = Ledger(state)
     try:
@@ -200,11 +204,13 @@ def delete_quota(state, runtime_root, request):
             target = before['target']
             if sections is not None:
                 current = budget['current']
-                if (target['values'][6] != request['expected_quantity']
+                target_values = target['values']
+                quantity_index = {17: 8, 18: 8}.get(len(target_values), 6)
+                if (target_values[quantity_index] != request['expected_quantity']
                         or (not request.get('navigate_target') and (
                             current.get('verified') is not True
                             or current.get('row_path_session_only') != target['path']
-                            or current.get('values') != target['values']))):
+                            or current.get('values') != target_values))):
                     raise Rejected('DELETE_TARGET_NOT_CURRENT', 'Current exact quota and its expected quantity are required')
             if mode == 'temporary' and any(target['strikeout']):
                 raise Rejected('ALREADY_TEMPORARY_DELETED', 'Use a fresh readback to inspect the existing temporary deletion')
@@ -278,6 +284,14 @@ def finish_delete(store, ctx, result, before, after, dispatch):
     totals = verified_delta(before, after, result['mode'])
     result.pop('error', None)
     result.update(status='native_delete_readback_verified_not_saved', totals=totals)
+    if len(result.get('target') or []) in (17, 18):
+        from .native_bootstrap import budget_rows_sha256
+        project = store.db.execute('SELECT metadata FROM projects WHERE project_id=?', (ctx.project_id,)).fetchone()
+        metadata = json.loads(project['metadata'])
+        metadata['budget_edited_sha256'] = budget_rows_sha256(after)
+        with store._transaction():
+            store.db.execute('UPDATE projects SET metadata=? WHERE project_id=?',
+                             (encoded(metadata), ctx.project_id))
     save_result(store, result, 'readback_verified')
     return result
 
