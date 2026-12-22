@@ -1229,6 +1229,8 @@ def build_parser(prog=None):
     save.add_argument('--save-timeout', type=int, default=DEFAULT_SAVE_TIMEOUT)
     save.add_argument('--check-only', action='store_true')
     save.add_argument('--price-summary', action='store_true', help='Verify Save from the resource summary')
+    save.add_argument('--accept-edited-budget', action='store_true',
+                      help='GBQ7: accept the current live budget table as the edited stage before Save')
     binding = save.add_mutually_exclusive_group()
     binding.add_argument('--after-batch', help='Require the exact verified projected budget and unchanged original disk')
     binding.add_argument('--after-section', help='Require the completed insertion plan and unchanged final live budget')
@@ -1546,7 +1548,8 @@ def main(argv=None):
             from .native_project_save import save_project
             data = save_project(args.state, args.runtime_root, args.project_id, args.command_id,
                                 args.save_timeout, check_only=args.check_only, price_summary=args.price_summary,
-                                after_batch=args.after_batch, after_section=args.after_section)
+                                after_batch=args.after_batch, after_section=args.after_section,
+                                accept_edited_budget=args.accept_edited_budget)
         elif args.command == 'quota-short-drive-factor':
             from .native_standard_factor import apply_short_drive_factor
             request = dict(project_id=args.project_id, quantity=args.quantity, command_id=args.command_id,

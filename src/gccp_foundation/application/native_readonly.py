@@ -116,13 +116,20 @@ def check_binding(workcopy, expected_sha256):
 
 def checked_budget(capture, unit):
     """Match the selected leaf, not a unit mentioned anywhere in the project tree."""
-    from .native_worker_support import GBQ_HEADERS, LN_GBQ_HEADERS, LN2024_GBQ_HEADERS
+    from .native_worker_support import AUDIT_LN_GBQ_HEADERS, GBQ_HEADERS, LN_GBQ_HEADERS, LN2024_GBQ_HEADERS
     trees = capture.get('navigation_inventory',{}).get('trees',[])
-    headers = LN2024_GBQ_HEADERS if any(t['headers']==LN2024_GBQ_HEADERS for t in capture['tables']) else (LN_GBQ_HEADERS if any(t['headers']==LN_GBQ_HEADERS for t in capture['tables']) else GBQ_HEADERS)
+    headers = (AUDIT_LN_GBQ_HEADERS if any(t['headers']==AUDIT_LN_GBQ_HEADERS for t in capture['tables'])
+               else LN2024_GBQ_HEADERS if any(t['headers']==LN2024_GBQ_HEADERS for t in capture['tables'])
+               else LN_GBQ_HEADERS if any(t['headers']==LN_GBQ_HEADERS for t in capture['tables'])
+               else GBQ_HEADERS)
     if headers in (LN_GBQ_HEADERS, LN2024_GBQ_HEADERS) and unit == '整个项目':
         selected = [r for t in trees if t.get('complete') for r in t['rows'] if r.get('path')==['整个项目']]
         if len(selected)!=1 or not selected[0].get('current'):
-            raise Rejected('BUDGET_UNIT_MISMATCH','Select 整个项目 as the single held unit before binding')
+            candidates = [t for t in capture['tables'] if t['headers']==headers and t.get('complete')]
+            roots = [r for t in candidates for r in t['rows'] if r['row_path_session_only']=='/0']
+            if not (not trees and len(candidates)==1 and len(roots)==1
+                    and roots[0]['depth']==0 and roots[0]['values'][2]=='整个项目'):
+                raise Rejected('BUDGET_UNIT_MISMATCH','Select 整个项目 as the single held unit before binding')
     else:
         paths = [r for t in trees if t.get('complete') for r in t['rows']
                  if r.get('path') and r['path'][-1]==unit and len(r['path'])>=2]

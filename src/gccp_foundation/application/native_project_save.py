@@ -24,14 +24,16 @@ def checked_snapshot(capture, ctx, *, preflight=False):
             or capture.get('business_dispatches') != 0 or capture.get('callback_on_app_thread') is not True
             or capture.get('active_menu_actions') or not capture.get('tables')
             or (preflight and (capture.get('enabled_save_action_count') != 1
-                               or capture.get('save_action_name') != 'ToolbarSave'))):
+                               or capture.get('save_action_name') not in ('ToolbarSave', 'm_actSave')))):
         raise Rejected('SAVE_CAPTURE_INVALID', 'Expected a verified project capture and unique Save action')
 
 
 def save_project(state, runtime_root, project_id, command_id, timeout, *, check_only=False, price_summary=False,
-                 after_batch=None, after_section=None):
+                 after_batch=None, after_section=None, accept_edited_budget=False):
     if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', command_id):
         raise Rejected('IDENTIFIER_INVALID', 'Provide a bounded command ID')
+    if accept_edited_budget and (price_summary or after_batch is not None or after_section is not None):
+        raise Rejected('BUDGET_SAVE_INVALID', '--accept-edited-budget cannot be combined with summary or batch modes')
     timeout = save_timeout_seconds(timeout)
     if after_batch is not None and (price_summary or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,92}', after_batch)):
         raise Rejected('SAVE_BATCH_INVALID', 'Provide one verified budget batch id')
@@ -62,6 +64,8 @@ def save_project(state, runtime_root, project_id, command_id, timeout, *, check_
                 raise Rejected('COMMAND_ALREADY_RECORDED', 'Inspect the original Save receipt before continuing')
             ctx = SessionContext(**json.loads(project['metadata'])['session'])
             is_budget = ctx.profile_id == BUDGET_PROFILE
+            if accept_edited_budget and not is_budget:
+                raise Rejected('BUDGET_SAVE_SCOPE','--accept-edited-budget applies only to GBQ7 budgets')
             if is_budget and (price_summary or after_batch is not None or after_section is not None):
                 raise Rejected('BUDGET_SAVE_SCOPE','GBQ7 does not support price-summary or batch-based saving')
             profile = profile_path(ctx.profile_id,allow_budget=True) if is_budget else profile_path(ctx.profile_id)
@@ -95,7 +99,13 @@ def save_project(state, runtime_root, project_id, command_id, timeout, *, check_
                 from .native_section_run import check_section_save
                 audit = check_section_save(store, manager, ctx, before, after_section)
             if is_budget:
-                from .native_bootstrap import verify_budget_stage
+                from .native_bootstrap import budget_rows_sha256, verify_budget_stage
+                if accept_edited_budget and not meta.get('budget_edited_sha256'):
+                    if meta.get('budget_source_sha256') != file_sha256(path):
+                        raise Rejected('PROJECT_IDENTITY_MISMATCH',
+                                       'Reviewed source digest differs before accepting an edited budget')
+                    meta['budget_edited_sha256'] = budget_rows_sha256(before)
+                    manager._metadata(project_id, meta)
                 verify_budget_stage(meta,ctx,runtime_root,before,saving=True)
             if check_only:
                 return dict(status='checked', save_dispatches=0, **binding, **{count_key: len(rows)})

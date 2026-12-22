@@ -185,10 +185,14 @@ def check_budget_quantity(material,request):
     if len(material) in (17,18):
         from .native_runtime import displayed_quantity
         note_col = 16 if len(material)==17 else 17
+        formula = request.get('field') == 'quantity-expression'
+        new_value = request.get('evaluated_quantity') if formula else request['value']
         if (not re.fullmatch(r'\d+(?:\.\d{1,4})?',material[7])
                 or not re.fullmatch(r'\d+(?:\.\d{1,4})?',material[8])
-                or Decimal(material[7])<=0 or Decimal(request['value'])<=0
-                or Decimal(request['value'])==Decimal(material[7])
+                or Decimal(material[7])<=0
+                or new_value is None or not re.fullmatch(r'\d+(?:\.\d{1,4})?', new_value)
+                or Decimal(new_value)<=0
+                or (not formula and Decimal(new_value)==Decimal(material[7]))
                 or material[5]=='' or material[1] not in ('项','定','换')):
             raise Rejected('BUDGET_QUANTITY_SCOPE','Only a plain positive Liaoning quota quantity is supported')
         try:
@@ -264,7 +268,7 @@ def edit_material(state, runtime_root, request, *, check_only=False):
                 raise Rejected('COMMAND_ALREADY_RECORDED', 'Check the existing command receipt before any further write')
             ctx = SessionContext(**json.loads(project['metadata'])['session'])
             is_budget = ctx.profile_id == BUDGET_PROFILE
-            if is_budget and request['field']!='quantity':
+            if is_budget and request['field'] not in ('quantity', 'quantity-expression'):
                 raise Rejected('BUDGET_QUANTITY_SCOPE','Only the quota-quantity command is enabled for GBQ7')
             profile = profile_path(ctx.profile_id,allow_budget=True) if is_budget else profile_path(ctx.profile_id)
             manager = SessionManager(store, WindowsDesktop(), RuntimeProfile.load(profile))
@@ -331,7 +335,7 @@ def edit_material(state, runtime_root, request, *, check_only=False):
             column = {'name': 2, 'quantity': 5 if is_budget else 4, 'quantity-expression': 4, 'content': 5, 'resource-content': 6,
                       'quota-name': 2, 'quota-note': 12, 'section-name': 2, 'resource-specification': 3, 'resource-name': 2,
                       'project-name': 0, 'unit-name': 0, 'concrete-grade': 2, 'quota-price': 7}[request['field']]
-            if ln_budget and request['field'] == 'quantity':
+            if ln_budget and request['field'] in ('quantity', 'quantity-expression'):
                 column = 7
             if tree_edit:
                 if not request['expected'].strip() or request['expected'] == request['value']:

@@ -94,14 +94,20 @@ def verified_delta(before, after, mode):
         width = len(target['values'])
         total_index = 13 if width == 18 else (12 if width == 17 else 8)
         amount = Decimal(target['values'][total_index])
+        monetary_cols = ({9, 10, 11, 12} if width == 17
+                         else {10, 11, 12, 13} if width == 18 else {8})
         for k in affected:
             prev, curr = old_outside[k]['values'], new_outside[k]['values']
             old_total, new_total = Decimal(prev[total_index]), Decimal(curr[total_index])
             if abs(old_total - new_total - amount) > Decimal('0.01'):
                 raise ValueError('GCCP subtotal did not change by the target amount')
             totals[k] = {'before':prev[total_index], 'after':curr[total_index]}
-            old_outside[k] = {**old_outside[k],
-                              'values': prev[:total_index] + curr[total_index:total_index+1] + prev[total_index+1:]}
+            if width in (17, 18):
+                normalized = [curr[i] if i in monetary_cols else prev[i] for i in range(len(prev))]
+                old_outside[k] = {**old_outside[k], 'values': normalized}
+            else:
+                old_outside[k] = {**old_outside[k],
+                                  'values': prev[:total_index] + curr[total_index:total_index+1] + prev[total_index+1:]}
     except (InvalidOperation, KeyError) as exc:
         raise ValueError('GCCP subtotal readback unavailable') from exc
     if old_outside != new_outside:
