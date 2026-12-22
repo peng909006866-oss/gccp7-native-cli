@@ -94,7 +94,7 @@ class SessionManager:
         """
         self.profile.verify()
         path = Path(workcopy).resolve(strict=True)
-        suffix = '.gbq7' if self.profile.profile_id == 'gccp7-bj2021-budget' else '.gpb7'
+        suffix = '.gbq7' if self.profile.profile_id == 'gccp7-bj2021-budget' or self.profile.profile_id == 'gccp7-ln2024-budget' else '.gpb7'
         if path.suffix.casefold() != suffix or file_sha256(path) != expected_sha256:
             raise error('PROJECT_IDENTITY_MISMATCH', 'Reviewed open-workcopy digest mismatch')
         windows = [w for w in self.desktop.windows() if exact_project_window(w, path)]

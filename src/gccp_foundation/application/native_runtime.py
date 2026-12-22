@@ -43,8 +43,8 @@ def normalize_quantity(quantity, *, allow_zero=False):
 
 
 def displayed_quantity(unit, quantity):
-    if unit in ('10m', '100m', '10m2', '100m2'):
-        scale = {'10m': 10, '100m': 100, '10m2': 10, '100m2': 100}[unit]
+    if unit in ('10m', '100m', '10m2', '100m2', '10m3', '100m3'):
+        scale = {'10m': 10, '100m': 100, '10m2': 10, '100m2': 100, '10m3': 10, '100m3': 100}[unit]
         shown = Decimal(quantity) / Decimal(scale)
         if shown.normalize().as_tuple().exponent < -4:
             raise Rejected('QUANTITY_NOT_REVIEWED', 'Scaled quantities with more than four display decimals are unverified')

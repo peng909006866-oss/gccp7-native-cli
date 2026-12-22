@@ -12,6 +12,7 @@ from time import perf_counter_ns
 from .native_cli import Rejected, digest
 from .native_build import TEMPLATES, profile_path, compile_bridge, BUDGET_PROFILE
 from .native_runtime import render_transport
+from .native_worker_support import project_window_prefix
 from .ports import SessionContext
 from gccp_foundation.execution.profiles import RuntimeProfile, file_sha256
 from gccp_foundation.execution.session import exact_project_window, file_identity, PROJECT_TITLES
@@ -31,11 +32,15 @@ def document_format(path):
                 if (len(names)!=len(entries) or len(entries)>2048 or path.stat().st_size>128<<20
                         or sum(i.file_size for i in entries)>256<<20
                         or any(i.flag_bits&1 or i.compress_type not in (0,8) for i in entries)
-                        or not {'GSPFiles/Config.ini','GSPFiles/BidEditorGBQ.GSP'} <= names
-                        or not any(re.fullmatch(r'GSPFiles/GBQ_\d+\.GSP',n) for n in names)
-                        or set(re.findall(rb'(?m)^ClassificationID=([^\r\n]*)',archive.read('GSPFiles/Config.ini')))!={b'BJ2021'}):
-                    raise Rejected('READ_FORMAT_INVALID','Expected an unencrypted BJ2021 budget archive')
-            if not {'Overview.ini', 'GSPFiles/Config.ini', 'GSPFiles/Bid.GSP'} <= names or archive.testzip():
+                        or 'GSPFiles/Config.ini' not in names
+                        or not ('GSPFiles/Bid.GSP' in names or 'GSPFiles/GBQ.GSP' in names)
+                        or not ('GSPFiles/BidEditorGBQ.GSP' in names or 'GSPFiles/GBQ.GSP' in names)
+                        or not (any(re.fullmatch(r'GSPFiles/GBQ_\d+\.GSP',n) for n in names) or 'GSPFiles/GBQ.GSP' in names)
+                        or not (set(re.findall(rb'(?m)^ClassificationID=([^\r\n]*)',archive.read('GSPFiles/Config.ini'))) & {b'BJ2021', b'LN2017', b'LN2024'})):
+                    raise Rejected('READ_FORMAT_INVALID','Expected an unencrypted BJ2021 or Liaoning budget archive')
+            elif not {'Overview.ini', 'GSPFiles/Config.ini', 'GSPFiles/Bid.GSP'} <= names:
+                raise Rejected('READ_FORMAT_INVALID', 'Archive identity or CRC invalid; no injection')
+            if {'Overview.ini', 'GSPFiles/Config.ini'} - names or archive.testzip():
                 raise Rejected('READ_FORMAT_INVALID', 'Archive identity or CRC invalid; no injection')
             raw = archive.read('Overview.ini')
             try:
@@ -52,9 +57,18 @@ def document_format(path):
         raise Rejected('READ_FORMAT_INVALID','Invalid project metadata') from exc
     major = '6.' if suffix == '.gpb6' else '7.'
     if budget:
-        if (fields.get('version') not in ('7.5000.2.3','7.5000.2.4') or fields.get('region')!='BeiJing'
-                or fields.get('gbqfiletype')!='2500' or ini.get('PrivateData','Encrypt',fallback=None)!='0'):
-            raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED','Budget metadata does not match BJ2021 GBQ7')
+        region = fields.get('region')
+        version = fields.get('version', '')
+        if region == 'BeiJing':
+            if (version not in ('7.5000.2.3','7.5000.2.4') or fields.get('gbqfiletype')!='2500'
+                    or ini.get('PrivateData','Encrypt',fallback=None)!='0'):
+                raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED','Budget metadata does not match BJ2021 GBQ7')
+        elif region == 'LiaoNing':
+            if (not version.startswith('7.5000.17.') or fields.get('gbqfiletype') not in ('2100','2400','4250')
+                    or ini.get('PrivateData','Encrypt',fallback=None)!='0'):
+                raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED','Budget metadata does not match Liaoning GBQ7')
+        else:
+            raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED','Budget metadata does not match a verified GBQ7 region')
     elif not fields.get('version', '').startswith(major) or fields.get('gbqfiletype') != '1000':
         raise Rejected('READ_DOCUMENT_TYPE_UNVERIFIED', 'Archive version/type does not match validated estimate documents; no injection')
     return dict(extension=suffix, archive_version=fields['version'], region=fields.get('region'),
@@ -102,14 +116,20 @@ def check_binding(workcopy, expected_sha256):
 
 def checked_budget(capture, unit):
     """Match the selected leaf, not a unit mentioned anywhere in the project tree."""
+    from .native_worker_support import GBQ_HEADERS, LN_GBQ_HEADERS
     trees = capture.get('navigation_inventory',{}).get('trees',[])
-    paths = [r for t in trees if t.get('complete') for r in t['rows']
-             if r.get('path') and r['path'][-1]==unit and len(r['path'])>=2]
-    if (not unit or len(paths)!=1 or not paths[0].get('current')
-            or any(r is not paths[0] and r.get('path',[])[:len(paths[0]['path'])]==paths[0]['path']
-                   for t in trees for r in t.get('rows',[]))):
-        raise Rejected('BUDGET_UNIT_MISMATCH','Select one verified budget unit before binding')
-    from .native_worker_support import GBQ_HEADERS as headers
+    headers = LN_GBQ_HEADERS if any(t['headers']==LN_GBQ_HEADERS for t in capture['tables']) else GBQ_HEADERS
+    if headers == LN_GBQ_HEADERS and unit == '整个项目':
+        selected = [r for t in trees if t.get('complete') for r in t['rows'] if r.get('path')==['整个项目']]
+        if len(selected)!=1 or not selected[0].get('current'):
+            raise Rejected('BUDGET_UNIT_MISMATCH','Select 整个项目 as the single held unit before binding')
+    else:
+        paths = [r for t in trees if t.get('complete') for r in t['rows']
+                 if r.get('path') and r['path'][-1]==unit and len(r['path'])>=2]
+        if (not unit or len(paths)!=1 or not paths[0].get('current')
+                or any(r is not paths[0] and r.get('path',[])[:len(paths[0]['path'])]==paths[0]['path']
+                       for t in trees for r in t.get('rows',[]))):
+            raise Rejected('BUDGET_UNIT_MISMATCH','Select one verified budget unit before binding')
     tables = [t for t in capture['tables'] if t['headers']==headers and t['complete']]
     if (len(tables)!=1 or not tables[0]['rows'] or any(len(r['values'])!=len(headers) for r in tables[0]['rows'])
             or len({r['row_path_session_only'] for r in tables[0]['rows']})!=len(tables[0]['rows'])):
@@ -306,7 +326,7 @@ def read_open(workcopy, expected_sha256, runtime_root, *, unit_path=None, tab=No
     directory = runtime_root.resolve() / ('read-' + uuid.uuid4().hex)
     directory.mkdir(parents=True)
     files = render_transport(TEMPLATES, directory, 'read-' + uuid.uuid4().hex,
-                             asdict(ctx), profile_file, window['title'])
+                             asdict(ctx), profile_file, project_window_prefix(path))
     files['operations.h'] = (TEMPLATES / 'readonly.h').read_text(encoding='utf-8')
     if references or prior or session is not None:
         files['operations.h'] = '#define GCCP_COMPARE_UNITS\n' + files['operations.h']

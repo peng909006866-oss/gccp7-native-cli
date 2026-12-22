@@ -191,7 +191,9 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
     int resourceCount = 0;
     const auto gbqHeaders = target["budget_headers"].toArray();
     const bool gbq = target.contains("budget_headers");
-    if (gbq && (gbqHeaders.size() != 15 || target["column"].toInt(-1) != 5 ||
+    const bool gbq17 = gbq && gbqHeaders.size() == 17;
+    const int gbqColumn = gbqHeaders.size() == 17 ? 7 : 5;
+    if (gbq && ((gbqHeaders.size() != 15 && gbqHeaders.size() != 17) || target["column"].toInt(-1) != gbqColumn ||
             (op != "material.check" && op != "material.edit"))) {
         error = "budget_quantity_only"; return false;
     }
@@ -316,12 +318,12 @@ static bool nativeOperation(const QJsonObject &req, QJsonObject &out, QString &e
         return true;
     }
     const auto expectedKind = target["material"].toArray().at(1).toString();
-    QString editKind = gbq ? "标" : "主";
+    QString editKind = gbq ? (gbqHeaders.size() == 17 ? expectedKind : QString("标")) : QString("主");
     if (col == 2 && expectedKind == "部") editKind = "部";
     if (col == 4 || col == 12 || (col == 2 && expectedKind == "定")) editKind = "定";
     if ((col == 2 || col == 4 || col == 12) && expectedKind == "换") editKind = "换";
-    if ((col == 2 || col == 4 || col == 7 || col == 12) && expectedKind == "补") editKind = "补";
-    if (col == 7 && expectedKind != "补") { error = "unit_price_only_for_supplement"; return false; }
+    if ((col == 2 || col == 4 || (!gbq17 && col == 7) || col == 12) && expectedKind == "补") editKind = "补";
+    if (!gbq17 && col == 7 && expectedKind != "补") { error = "unit_price_only_for_supplement"; return false; }
     if (currentIndexEvidence(model, row)["values"] != target["material"]
             || (!resourceEdit && (currentIndexEvidence(model, row.parent())["values"] != target["quota"]
             || row.sibling(row.row(), 1).data().toString() != editKind))) {

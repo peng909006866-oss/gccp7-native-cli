@@ -1,0 +1,16 @@
+{
+  "profile_id": "gccp7-ln2024-budget",
+  "launcher": "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Bin\\GCCP764.exe",
+  "process_executable": "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Construction\\17\\Bin\\GYS64.exe",
+  "library": "辽宁省2024序列定额（工程量清单计价规范2024-辽宁）",
+  "edition": "2024",
+  "trade": "房屋建筑与装饰工程",
+  "fingerprints": {
+    "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Bin\\GCCP764.exe": "0f07e924b8a771e46307b862df474be994780011a4dc2753997bb50f6d541f1f",
+    "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Construction\\17\\Bin\\GYS64.exe": "2354059c53e49d645fbe7e109ba34787eeefb5f89bd842ca91b97dcb380feb61",
+    "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Construction\\17\\Bin\\Qt5Widgets.dll": "137ddf797bc8a3a34b6edc5759838a9e7fa79fecffa59be39061038e3795dd53",
+    "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Construction\\17\\Bin\\Qt5Gui.dll": "a9592245ac747c7c082c2d2dfd0742ff762d1b47608a2669bcf6f1bb6a3f9229",
+    "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Construction\\17\\Bin\\Qt5Core.dll": "1113164d37145d779981771465464ade9a77a12c47a9fc2852b4579d17bc8465",
+    "C:\\Program Files\\Glodon\\GCCP\\7.0-X64\\Construction\\17\\Bin\\GLDTableView.dll": "5d5dedb1ae5158b2beeb3c858ce1afddc0897e2c71a944e48e1df91bd076c875"
+  }
+}

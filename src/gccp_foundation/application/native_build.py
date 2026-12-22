@@ -13,8 +13,8 @@ from gccp_foundation.application.native_cli import Rejected
 
 RESOURCES = Path(__file__).resolve().parents[1] / 'resources'
 TEMPLATES = RESOURCES / 'native'
-PROFILE_ID = 'gccp7-bj2025-local-session'
-BUDGET_PROFILE = 'gccp7-bj2021-budget'
+PROFILE_ID = 'gccp7-ln2024-budget'
+BUDGET_PROFILE = 'gccp7-ln2024-budget'
 
 
 def profile_path(profile_id=PROFILE_ID, *, allow_budget=False):
